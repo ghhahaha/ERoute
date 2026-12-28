@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#050914">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>SafeRoute</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+:root{--bg:#050914;--navy:#0c1428;--line:#1d2b4d;--blue:#1e90ff;--ink:#eef4ff;--mute:#8fa2c7}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+body{font:15px system-ui,sans-serif;background:var(--bg);color:var(--ink);overflow:hidden}
+#map{position:fixed;inset:0;background:var(--bg)}
+.dark .leaflet-tile{filter:invert(1) hue-rotate(190deg) brightness(.85) contrast(.9)}
+button,input,select{font:inherit;color:var(--ink);background:var(--navy);border:1px solid var(--line);border-radius:14px;padding:11px 14px}
+button{cursor:pointer;transition:transform .15s}button:active{transform:scale(.94)}
+.go{background:var(--blue);border-color:var(--blue);font-weight:700;color:#fff}
+header{position:fixed;z-index:1000;top:calc(env(safe-area-inset-top) + 10px);left:12px;right:12px;display:flex;gap:10px;align-items:center;background:#0c1428ee;border:1px solid var(--line);border-radius:18px;padding:8px 12px}
+header b{font-size:18px}#gps{margin-left:auto;color:var(--mute);font-size:12px}
+.fab{position:fixed;z-index:1000;right:14px;width:52px;height:52px;padding:0;border-radius:18px;box-shadow:0 8px 24px #0009}
+nav{position:fixed;z-index:1200;bottom:0;left:0;right:0;display:flex;background:var(--navy);border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
+nav button{flex:1;border:0;color:var(--mute);background:none}nav button.on{color:var(--blue);background:#1e90ff1f}
+#sheet{position:fixed;z-index:1100;left:0;right:0;bottom:calc(62px + env(safe-area-inset-bottom));max-height:58vh;overflow:auto;background:#0c1428fa;border-radius:24px 24px 0 0;border-top:2px solid var(--blue);padding:16px;transform:translateY(130%);transition:transform .3s}
+#sheet.open{transform:none}
+.row{display:flex;gap:8px;margin:8px 0;align-items:center;flex-wrap:wrap}.row>*{flex:1}
+.item{border-bottom:1px solid var(--line);padding:10px 0}.mute{color:var(--mute);font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);text-align:center;margin:8px 0 14px}.stats b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
+#speed{font-size:72px;font-weight:800;text-align:center;line-height:1;font-variant-numeric:tabular-nums}
+#toast{position:fixed;z-index:2000;top:calc(env(safe-area-inset-top) + 76px);left:16px;right:16px;background:var(--blue);border-radius:12px;padding:10px;text-align:center;display:none}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px}
+.me{background:#1e90ff;border:3px solid #fff;border-radius:50%;box-shadow:0 0 0 10px #1e90ff44}
+</style></head><body class="dark">
+<div id="map"></div>
+<header>
+<svg width="28" height="32" viewBox="0 0 28 32" aria-hidden="true"><path d="M14 1 27 6v9c0 8-5.5 13.5-13 16C6.500 28.500 1 23 1 15V6z" fill="#0c1428" stroke="#1e90ff" stroke-width="2"/><path d="m14 7 7 17-7-4-7 4z" fill="#1e90ff"/></svg>
+<b>SafeRoute</b><span id="gps">Waiting for GPS</span></header>
+<button class="fab go" id="bRep" style="bottom:calc(84px + env(safe-area-inset-bottom));font-size:28px" aria-label="Report">+</button>
+<button class="fab" id="bMe" style="bottom:calc(146px + env(safe-area-inset-bottom));font-size:22px" aria-label="Recenter">◎</button>
+<button class="fab" id="bLay" style="bottom:calc(208px + env(safe-area-inset-bottom))" aria-label="Map layers">Layers</button>
+<div id="sheet"></div><div id="toast"></div>
+<nav><button data-t="map" class="on">Map</button><button data-t="route">Route</button><button data-t="ride">Ride</button><button data-t="me">Profile</button><button data-t="set">Settings</button></nav>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script>
+// ===== REQUIRED FOR SHARED REPORTS: paste your Supabase values =====
+const SUPABASE_URL = "";   // https://xxxx.supabase.co
+const SUPABASE_KEY = "";   // anon / publishable key. NEVER the service_role key
+// Map, routing and search need no key.
+
+const $=id=>document.getElementById(id);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem('sr_'+k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem('sr_'+k,JSON.stringify(v))}catch{toast('Phone storage is full')}};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let tt;const toast=m=>{const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(tt);tt=setTimeout(()=>t.style.display='none',3500)};
+
+const S=load('set',{mph:true,follow:true,wake:true,share:false,dark:true});
+let name=load('name','Rider'+Math.floor(Math.random()*9000+1000));save('name',name);
+const saved=load('routes',[]);
+let pos=null,me,ride=null,dest=null,found=null,pin=null,tab='map',db=null,uid=null,reports=[],lastShare=0;
+
+const map=L.map('map',{zoomControl:false}).setView([20,0],2);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+map.attributionControl.setPosition('topright');
+document.body.classList.toggle('dark',S.dark);
+
+// ===== Map categories (real OpenStreetMap data) =====
+const CAT={
+police:['Police stations','#3b82f6','nwr[amenity=police]'],
+back:['Backroads','#c084fc','way[highway=unclassified][access!~"private|no"][bicycle!=no]'],
+woods:['Public wooded areas','#15803d','nwr[landuse=forest][access~"^(yes|permissive)$"];nwr[natural=wood][access~"^(yes|permissive)$"]'],
+trail:['Forest trails (bikes tagged)','#a16207','way[highway~"^(path|track|bridleway)$"][bicycle~"^(yes|designated|permissive)$"]'],
+legal:['Designated bike areas','#22d3ee','way[bicycle=designated][highway!=cycleway]'],
+path:['Bike paths','#22c55e','way[highway=cycleway][access!~"private|no"]'],
+scenic:['Scenic spots','#f472b6','nwr[tourism=viewpoint]']};
+const TYPES={police:['Police vehicle spotted','#ef4444',1],hazard:['Road hazard','#f97316',24],spot:['Good riding spot','#eab308',720],trail:['Trail entrance','#84cc16',2160],closure:['Road closure','#e11d48',72]};
+const on=load('layers',{police:true,path:true,police_r:true,hazard:true,spot:true,trail:true,closure:true});
+const osm=L.layerGroup().addTo(map),rl=L.layerGroup().addTo(map),others=L.layerGroup().addTo(map),line=L.polyline([],{color:'#1e90ff',weight:6}).addTo(map),plan=L.polyline([],{color:'#fff',weight:5,dashArray:'8 8'}).addTo(map);
+const dot=(ll,c,r=8)=>L.circleMarker(ll,{radius:r,color:'#fff',weight:2,fillColor:c,fillOpacity:1});
+let busy=false;
+async function loadOSM(){
+ const keys=Object.keys(CAT).filter(k=>on[k]);
+ if(!keys.length){osm.clearLayers();return}
+ if(map.getZoom()<12)return toast('Zoom in closer to load places');
+ if(busy)return;busy=true;toast('Loading places…');
+ const b=map.getBounds(),bb=[b.getSouth(),b.getWest(),b.getNorth(),b.getEast()].join(',');
+ const out=[];
+ for(const k of keys)out.push(`(${CAT[k][2].split(';').map(q=>q+';').join('')})->.${k};.${k} out geom 250;make marker cat="${k}";out;`);
+ try{
+  const r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:`[out:json][timeout:25][bbox:${bb}];`+out.join('')})});
+  if(!r.ok)throw 0;
+  const els=(await r.json()).elements;osm.clearLayers();let group=[],n=0;
+  for(const e of els){
+   if(e.type!=='marker'){group.push(e);continue}
+   const k=e.tags.cat,[label,c]=CAT[k];
+   for(const f of group){
+    const t=`<b>${esc(f.tags?.name||label)}</b><br>${label}<br><small>Check posted e-bike rules</small>`;
+    let l;
+    if(f.type==='way'&&f.geometry)l=L.polyline(f.geometry.map(p=>[p.lat,p.lon]),{color:c,weight:4});
+    else{const ll=f.lat!=null?[f.lat,f.lon]:f.bounds&&[(f.bounds.minlat+f.bounds.maxlat)/2,(f.bounds.minlon+f.bounds.maxlon)/2];if(ll)l=dot(ll,c)}
+    if(l){l.bindPopup(t).addTo(osm);n++}
+   }group=[];
+  }
+  toast(n?n+' places loaded':'Nothing mapped here');
+ }catch{toast('Map data server is busy. Try again in a minute')}
+ busy=false;
+}
+
+// ===== Shared backend =====
+async function initDB(){
+ if(!SUPABASE_URL||!SUPABASE_KEY||!window.supabase)return;
+ db=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+ let {data:{session}}=await db.auth.getSession();
+ if(!session){const r=await db.auth.signInAnonymously();if(r.error)return toast(r.error.message);session=r.data.session}
+ uid=session.user.id;
+ db.channel('sr').on('postgres_changes',{event:'*',schema:'public',table:'reports'},fetchReports)
+  .on('postgres_changes',{event:'*',schema:'public',table:'live'},fetchLive).subscribe();
+ if(!S.share)db.from('live').delete().eq('user_id',uid).then(()=>{});
+ fetchReports();fetchLive();
+}
+async function fetchReports(){
+ if(!db)return;
+ const {data,error}=await db.from('reports').select('*').gt('expires_at',new Date().toISOString()).order('created_at',{ascending:false}).limit(500);
+ if(error)return toast(error.message);reports=data;drawReports();
+}
+function drawReports(){
+ rl.clearLayers();
+ for(const r of reports){
+  const T=TYPES[r.type];if(!T||!on[r.type==='police'?'police_r':r.type]||Date.parse(r.expires_at)<Date.now())continue;
+  const d=document.createElement('div');
+  d.innerHTML=`<b>${T[0]}</b><br>${esc(r.username)}, ${new Date(r.created_at).toLocaleString()}<br>${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}<br>Confirmations: ${+r.confirms}<br>`;
+  if(r.user_id!==uid){const b=document.createElement('button');b.textContent='Still there';b.onclick=async()=>{const {error}=await db.from('confirmations').insert({report_id:r.id});toast(error?'Already confirmed or unavailable':'Confirmed');fetchReports()};d.append(b)}
+  dot([r.lat,r.lng],T[1],10).bindPopup(d).addTo(rl);
+ }
+}
+async function fetchLive(){
+ if(!db)return;
+ const {data}=await db.from('live').select('*').gt('updated_at',new Date(Date.now()-3e5).toISOString());
+ others.clearLayers();(data||[]).filter(u=>u.user_id!==uid).forEach(u=>dot([u.lat,u.lng],'#06b6d4',7).bindTooltip(esc(u.username)).addTo(others));
+}
+async function addReport(type){
+ const p=pin||pos;if(!db)return toast('Add your Supabase keys first (see Settings)');
+ if(!uid)return toast('Not connected yet');if(!p)return toast('Need GPS, or long-press the map');
+ const {error}=await db.from('reports').insert({type,username:name,lat:p[0],lng:p[1]});
+ toast(error?error.message:'Report shared');pin=null;close();fetchReports();
+}
+
+// ===== GPS and ride tracking =====
+let lastPt=null,lastT=0,speed=0,wl=null;
+const dist=m=>(m/(S.mph?1609.344:1000)).toFixed(2)+(S.mph?' mi':' km');
+const spd=v=>Math.round(v*(S.mph?2.23694:3.6));
+const clock=s=>new Date(s*1000).toISOString().slice(11,19);
+function gps(p){
+ const {latitude:a,longitude:o,accuracy:acc,speed:v}=p.coords,ll=[a,o],first=!pos;pos=ll;
+ $('gps').textContent=`GPS ±${Math.round(acc)} m`;
+ if(!me)me=L.marker(ll,{icon:L.divIcon({className:'me',iconSize:[18,18]})}).addTo(map);else me.setLatLng(ll);
+ if(first){map.setView(ll,15);loadOSM()}else if(S.follow&&ride)map.panTo(ll);
+ let calc=0;
+ if(acc<=35){
+  if(!lastPt){lastPt=ll;lastT=p.timestamp}
+  else{const d=map.distance(lastPt,ll),dt=(p.timestamp-lastT)/1000;
+   if(d>Math.max(5,acc/2)&&dt>0){calc=d/dt;if(ride&&calc<35){ride.d+=d;ride.pts.push(ll);line.addLatLng(ll)}lastPt=ll;lastT=p.timestamp}}
+ }
+ speed=v??calc;live();
+ if(S.share&&uid&&Date.now()-lastShare>10000){lastShare=Date.now();db.from('live').upsert({user_id:uid,username:name,lat:a,lng:o,updated_at:new Date().toISOString()}).then(()=>{})}
+}
+function startGPS(){
+ if(!navigator.geolocation||!isSecureContext)return toast('GPS needs an https:// address');
+ navigator.geolocation.watchPosition(gps,e=>{$('gps').textContent=e.code===1?'Location blocked':'No GPS signal';speed=0},{enableHighAccuracy:true,maximumAge:1000,timeout:20000});
+}
+async function wake(){if(ride&&S.wake&&document.visibilityState==='visible')try{wl=await navigator.wakeLock.request('screen')}catch{}}
+function live(){
+ if(tab!=='ride'||!$('speed'))return;
+ const s=ride?(Date.now()-ride.t)/1000:0;
+ $('speed').textContent=spd(speed);$('sd').textContent=dist(ride?.d||0);$('st').textContent=clock(s);$('sa').textContent=spd(s?ride.d/s:0);
+}
+setInterval(()=>{if(Date.now()-lastT>6000)speed=0;live()},1000);
+function toggleRide(){
+ if(!ride){if(!pos)return toast('Waiting for GPS');ride={t:Date.now(),d:0,pts:[pos]};lastPt=pos;lastT=Date.now();line.setLatLngs([pos]);wake();toast('Ride started. Keep this screen open')}
+ else{if(ride.pts.length>1){saved.unshift({n:'Ride '+new Date(ride.t).toLocaleString(),d:ride.d,s:(Date.now()-ride.t)/1000,pts:ride.pts,ride:true});save('routes',saved);toast('Ride saved')}else toast('Ride too short to save');ride=null;wl?.release()}
+ open('ride');
+}
+
+// ===== Routing (Valhalla bicycle profiles never use motorways) =====
+const MODES={
+quiet:['Quiet backroads',{bicycle_type:'Hybrid',use_roads:.2,use_living_streets:1}],
+bike:['Bike paths',{bicycle_type:'Hybrid',use_roads:0}],
+trail:['Public forest trails',{bicycle_type:'Mountain',use_roads:0,avoid_bad_surfaces:0}],
+scenic:['Scenic (hills, small roads)',{bicycle_type:'Cross',use_roads:.2,use_hills:.8}],
+safe:['Avoid major highways',{bicycle_type:'Hybrid',use_roads:.1}]};
+async function search(){
+ const q=$('q').value.trim();if(!q)return;
+ try{const r=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&q='+encodeURIComponent(q))).json();
+  $('res').innerHTML='';if(!r.length)$('res').textContent='No match. Add a town or postcode.';
+  r.forEach(x=>{const b=document.createElement('button');b.textContent=x.display_name;b.style.cssText='width:100%;margin-top:6px;text-align:left';b.onclick=()=>{dest=[+x.lat,+x.lon];route()};$('res').append(b)});
+ }catch{toast('Search failed. Check your connection')}
+}
+function decode(s){let i=0,a=0,o=0,out=[];const n=()=>{let r=0,h=0,b;do{b=s.charCodeAt(i++)-63;r|=(b&31)<<h;h+=5}while(b>=32);return r&1?~(r>>1):r>>1};while(i<s.length){a+=n();o+=n();out.push([a/1e6,o/1e6])}return out}
+async function route(){
+ if(!pos)return toast('Waiting for GPS');const m=$('mode').value;
+ try{const r=await fetch('https://valhalla1.openstreetmap.de/route',{method:'POST',body:JSON.stringify({locations:[pos,dest].map(p=>({lat:p[0],lon:p[1]})),costing:'bicycle',costing_options:{bicycle:MODES[m][1]}})});
+  const j=await r.json();if(!j.trip)throw 0;
+  const leg=j.trip.legs[0];found={n:MODES[m][0]+' to '+$('q').value,d:j.trip.summary.length*1000,s:j.trip.summary.time,pts:decode(leg.shape)};
+  plan.setLatLngs(found.pts);map.fitBounds(plan.getBounds(),{padding:[40,120]});
+  $('res').innerHTML=`<div class="item"><b>${dist(found.d)}, about ${Math.round(found.s/60)} min</b><div class="mute">Follow signs and local e-bike laws. Map data can be wrong or outdated.</div></div><button id="sv" class="go">Save route</button>`+leg.maneuvers.map(x=>`<div class="item">${esc(x.instruction)}</div>`).join('');
+  $('sv').onclick=()=>{saved.unshift(found);save('routes',saved);toast('Route saved')};
+ }catch{toast('No legal bike route found, or the router is busy')}
+}
+
+// ===== Screens =====
+const sheet=$('sheet');
+function close(){tab='map';sheet.classList.remove('open');mark('map')}
+function mark(t){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t))}
+function show(h){sheet.innerHTML=h;sheet.classList.add('open')}
+function open(t){
+ tab=t;mark(t);if(t==='map')return close();
+ if(t==='route'){show(`<h3>Find a route</h3><div class="row"><select id="mode">${Object.entries(MODES).map(([k,v])=>`<option value="${k}">${v[0]}</option>`).join('')}</select></div><div class="row"><input id="q" placeholder="Destination"><button class="go" id="s" style="flex:0">Search</button></div><div id="res"></div>`);$('s').onclick=search;$('q').onkeydown=e=>e.key==='Enter'&&search();$('mode').onchange=()=>dest&&route()}
+ if(t==='ride'){show(`<div id="speed">0</div><p class="mute" style="text-align:center">${S.mph?'mph':'km/h'}</p><div class="stats"><div><b id="sd"></b>Distance</div><div><b id="st"></b>Time</div><div><b id="sa"></b>Average</div></div><div class="row"><button class="go" id="rb">${ride?'End Ride':'Start Ride'}</button></div>`);$('rb').onclick=toggleRide;live()}
+ if(t==='me')profile();
+ if(t==='set'){
+  const L2={mph:'Miles per hour',follow:'Follow me while riding',wake:'Keep screen awake on rides',share:'Share my live location publicly',dark:'Dark map'};
+  show(`<h3>Settings</h3>${Object.entries(L2).map(([k,v])=>`<label class="row item"><span>${v}</span><input type="checkbox" data-k="${k}" ${S[k]?'checked':''} style="flex:0;width:22px;height:22px"></label>`).join('')}<p class="mute">Shared reports: ${uid?'connected':'not connected. Add SUPABASE_URL and SUPABASE_KEY at the top of the script.'}</p>`);
+  sheet.querySelectorAll('[data-k]').forEach(c=>c.onchange=()=>{const k=c.dataset.k;S[k]=c.checked;save('set',S);document.body.classList.toggle('dark',S.dark);lastShare=0;if(k==='share'&&!S.share&&uid)db.from('live').delete().eq('user_id',uid).then(()=>{})})
+ }
+}
+async function profile(){
+ const rides=saved.filter(r=>r.ride);
+ show(`<h3>Rider profile</h3><div class="row"><input id="un" maxlength="24" value="${esc(name)}"><button class="go" id="sn" style="flex:0">Save</button></div><div class="stats"><div><b>${rides.length}</b>Rides</div><div><b>${dist(rides.reduce((a,r)=>a+r.d,0))}</b>Total</div><div><b id="rc">0</b>Reports</div></div><h4>Saved routes</h4><div id="sr"></div><h4>Report history</h4><div id="hist" class="mute">No reports yet</div>`);
+ $('sn').onclick=()=>{name=$('un').value.trim()||name;save('name',name);toast('Username saved')};
+ if(!saved.length)$('sr').innerHTML='<p class="mute">End a ride or save a route to see it here.</p>';
+ saved.forEach((r,i)=>{const d=document.createElement('div');d.className='row item';d.innerHTML=`<span style="flex:3">${esc(r.n)}<br><small class="mute">${dist(r.d)}</small></span><button>Show</button><button>Delete</button>`;const [a,b]=d.querySelectorAll('button');a.onclick=()=>{close();plan.setLatLngs(r.pts);map.fitBounds(plan.getBounds())};b.onclick=()=>{saved.splice(i,1);save('routes',saved);plan.setLatLngs([]);profile()};$('sr').append(d)});
+ if(!uid)return;
+ const {data}=await db.from('reports').select('*').eq('user_id',uid).order('created_at',{ascending:false}).limit(50);
+ if(tab==='me'&&data?.length){$('rc').textContent=data.length;$('hist').innerHTML=data.map(r=>`<div class="item">${TYPES[r.type]?.[0]}<br>${new Date(r.created_at).toLocaleString()}, ${+r.confirms} confirmations${Date.parse(r.expires_at)<Date.now()?', expired':''}</div>`).join('')}
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>open(b.dataset.t));
+$('bMe').onclick=()=>pos?map.setView(pos,16):toast('Waiting for GPS');
+$('bRep').onclick=()=>{mark('');tab='';show(`<h3>Report ${pin?'at the pin':'at my location'}</h3>`+Object.entries(TYPES).map(([k,v])=>`<div class="row"><button data-r="${k}"><i class="dot" style="background:${v[1]}"></i>${v[0]}</button></div>`).join('')+'<p class="mute">Long-press the map to report somewhere else.</p>');sheet.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>addReport(b.dataset.r))};
+$('bLay').onclick=()=>{
+ mark('');tab='';
+ const all=[...Object.entries(CAT),...Object.entries(TYPES).map(([k,v])=>[k==='police'?'police_r':k,v])];
+ show('<h3>Map layers</h3>'+all.map(([k,v])=>`<label class="row item"><span><i class="dot" style="background:${v[1]}"></i>${v[0]}</span><input type="checkbox" data-l="${k}" ${on[k]?'checked':''} style="flex:0;width:22px;height:22px"></label>`).join('')+'<div class="row"><button class="go" id="area">Load places in this view</button></div>');
+ sheet.querySelectorAll('[data-l]').forEach(c=>c.onchange=()=>{on[c.dataset.l]=c.checked;save('layers',on);drawReports()});
+ $('area').onclick=()=>{close();loadOSM()};
+};
+map.on('click',close);
+map.on('contextmenu',e=>{pin=[e.latlng.lat,e.latlng.lng];$('bRep').click()});
+document.addEventListener('visibilitychange',wake);
+setInterval(()=>{fetchReports();fetchLive()},60000);
+startGPS();initDB();
+</script></body></html>
