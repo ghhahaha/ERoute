@@ -11,7 +11,7 @@
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 body{font:15px system-ui,sans-serif;background:var(--bg);color:var(--ink);overflow:hidden}
 #map{position:fixed;inset:0;background:var(--bg)}
-.dark .leaflet-tile{filter:invert(1) hue-rotate(190deg) brightness(.85) contrast(.9)}
+.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:var(--navy);color:var(--ink)}#wx{font-size:12px;color:var(--mute)}
 button,input,select{font:inherit;color:var(--ink);background:var(--navy);border:1px solid var(--line);border-radius:14px;padding:11px 14px}
 button{cursor:pointer;transition:transform .15s}button:active{transform:scale(.94)}
 .go{background:var(--blue);border-color:var(--blue);font-weight:700;color:#fff}
@@ -29,11 +29,11 @@ nav button{flex:1;border:0;color:var(--mute);background:none}nav button.on{color
 #toast{position:fixed;z-index:2000;top:calc(env(safe-area-inset-top) + 76px);left:16px;right:16px;background:var(--blue);border-radius:12px;padding:10px;text-align:center;display:none}
 .dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px}
 .me{background:#1e90ff;border:3px solid #fff;border-radius:50%;box-shadow:0 0 0 10px #1e90ff44}
-</style></head><body class="dark">
+</style></head><body>
 <div id="map"></div>
 <header>
 <svg width="28" height="32" viewBox="0 0 28 32" aria-hidden="true"><path d="M14 1 27 6v9c0 8-5.5 13.5-13 16C6.500 28.500 1 23 1 15V6z" fill="#0c1428" stroke="#1e90ff" stroke-width="2"/><path d="m14 7 7 17-7-4-7 4z" fill="#1e90ff"/></svg>
-<b>SafeRoute</b><span id="gps">Waiting for GPS</span></header>
+<b>SafeRoute</b><span id="wx"></span><span id="gps">Waiting for GPS</span></header>
 <button class="fab go" id="bRep" style="bottom:calc(84px + env(safe-area-inset-bottom));font-size:28px" aria-label="Report">+</button>
 <button class="fab" id="bMe" style="bottom:calc(146px + env(safe-area-inset-bottom));font-size:22px" aria-label="Recenter">◎</button>
 <button class="fab" id="bLay" style="bottom:calc(208px + env(safe-area-inset-bottom))" aria-label="Map layers">Layers</button>
@@ -60,10 +60,11 @@ const saved=load('routes',[]);
 let pos=null,me,ride=null,dest=null,found=null,pin=null,tab='map',db=null,uid=null,reports=[],lastShare=0;
 
 const map=L.map('map',{zoomControl:false}).setView([20,0],2);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
-map.attributionControl.setPosition('topright');
-document.body.classList.toggle('dark',S.dark);
-
+const carto=s=>L.tileLayer(`https://{s}.basemaps.cartocdn.com/${s}/{z}/{x}/{y}{r}.png`,{maxZoom:20,attribution:'© OpenStreetMap © CARTO'});
+const BASE={dark:['Dark',carto('dark_all')],street:['Street',carto('rastertiles/voyager')],sat:['Satellite',L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:20,maxNativeZoom:19,attribution:'Imagery © Esri'})]};
+function setStyle(k){Object.values(BASE).forEach(v=>v[1].remove());(BASE[k]||BASE.dark)[1].addTo(map);S.style=k;save('set',S)}
+map.attributionControl.setPosition('topright');setStyle(S.style||'dark');
+const lastSeen=load('last',null);if(lastSeen)map.setView(lastSeen,18);
 // ===== Map categories (real OpenStreetMap data) =====
 const CAT={
 police:['Police stations','#3b82f6','nwr[amenity=police]'],
@@ -72,7 +73,10 @@ woods:['Public wooded areas','#15803d','nwr[landuse=forest][access~"^(yes|permis
 trail:['Forest trails (bikes tagged)','#a16207','way[highway~"^(path|track|bridleway)$"][bicycle~"^(yes|designated|permissive)$"]'],
 legal:['Designated bike areas','#22d3ee','way[bicycle=designated][highway!=cycleway]'],
 path:['Bike paths','#22c55e','way[highway=cycleway][access!~"private|no"]'],
-scenic:['Scenic spots','#f472b6','nwr[tourism=viewpoint]']};
+scenic:['Scenic spots','#f472b6','nwr[tourism=viewpoint]'],
+shop:['Bike shops and repair','#fbbf24','nwr[shop=bicycle];nwr[amenity=bicycle_repair_station]'],
+charge:['E-bike charging','#2dd4bf','nwr[amenity=charging_station][bicycle=yes]'],
+water:['Water and toilets','#7dd3fc','nwr[amenity=drinking_water];nwr[amenity=toilets][access!~"private|no"]']};
 const TYPES={police:['Police vehicle spotted','#ef4444',1],hazard:['Road hazard','#f97316',24],spot:['Good riding spot','#eab308',720],trail:['Trail entrance','#84cc16',2160],closure:['Road closure','#e11d48',72]};
 const on=load('layers',{police:true,path:true,police_r:true,hazard:true,spot:true,trail:true,closure:true});
 const osm=L.layerGroup().addTo(map),rl=L.layerGroup().addTo(map),others=L.layerGroup().addTo(map),line=L.polyline([],{color:'#1e90ff',weight:6}).addTo(map),plan=L.polyline([],{color:'#fff',weight:5,dashArray:'8 8'}).addTo(map);
@@ -83,7 +87,7 @@ async function loadOSM(){
  if(!keys.length){osm.clearLayers();return}
  if(map.getZoom()<12)return toast('Zoom in closer to load places');
  if(busy)return;busy=true;toast('Loading places…');
- const b=map.getBounds(),bb=[b.getSouth(),b.getWest(),b.getNorth(),b.getEast()].join(',');
+ const b=map.getBounds().pad(2),bb=[b.getSouth(),b.getWest(),b.getNorth(),b.getEast()].join(',');
  const out=[];
  for(const k of keys)out.push(`(${CAT[k][2].split(';').map(q=>q+';').join('')})->.${k};.${k} out geom 250;make marker cat="${k}";out;`);
  try{
@@ -146,7 +150,7 @@ async function addReport(type){
 }
 
 // ===== GPS and ride tracking =====
-let lastPt=null,lastT=0,speed=0,wl=null;
+let follow=true,parked=load('parked',null),pm,lastPt=null,lastT=0,speed=0,wl=null;
 const dist=m=>(m/(S.mph?1609.344:1000)).toFixed(2)+(S.mph?' mi':' km');
 const spd=v=>Math.round(v*(S.mph?2.23694:3.6));
 const clock=s=>new Date(s*1000).toISOString().slice(11,19);
@@ -154,14 +158,14 @@ function gps(p){
  const {latitude:a,longitude:o,accuracy:acc,speed:v}=p.coords,ll=[a,o],first=!pos;pos=ll;
  $('gps').textContent=`GPS ±${Math.round(acc)} m`;
  if(!me)me=L.marker(ll,{icon:L.divIcon({className:'me',iconSize:[18,18]})}).addTo(map);else me.setLatLng(ll);
- if(first){map.setView(ll,15);loadOSM()}else if(S.follow&&ride)map.panTo(ll);
+ if(first){map.setView(ll,18);loadOSM();weather()}else if(S.follow&&follow)map.panTo(ll);save('last',ll);
  let calc=0;
  if(acc<=35){
   if(!lastPt){lastPt=ll;lastT=p.timestamp}
   else{const d=map.distance(lastPt,ll),dt=(p.timestamp-lastT)/1000;
    if(d>Math.max(5,acc/2)&&dt>0){calc=d/dt;if(ride&&calc<35){ride.d+=d;ride.pts.push(ll);line.addLatLng(ll)}lastPt=ll;lastT=p.timestamp}}
  }
- speed=v??calc;live();
+ speed=v??calc;if(ride&&acc<=35&&speed<35)ride.top=Math.max(ride.top,speed);live();
  if(S.share&&uid&&Date.now()-lastShare>10000){lastShare=Date.now();db.from('live').upsert({user_id:uid,username:name,lat:a,lng:o,updated_at:new Date().toISOString()}).then(()=>{})}
 }
 function startGPS(){
@@ -172,11 +176,11 @@ async function wake(){if(ride&&S.wake&&document.visibilityState==='visible')try{
 function live(){
  if(tab!=='ride'||!$('speed'))return;
  const s=ride?(Date.now()-ride.t)/1000:0;
- $('speed').textContent=spd(speed);$('sd').textContent=dist(ride?.d||0);$('st').textContent=clock(s);$('sa').textContent=spd(s?ride.d/s:0);
+ $('speed').textContent=spd(speed);$('sd').textContent=dist(ride?.d||0);$('st').textContent=clock(s);$('sa').textContent=spd(s?ride.d/s:0);$('sm').textContent=spd(ride?.top||0);
 }
 setInterval(()=>{if(Date.now()-lastT>6000)speed=0;live()},1000);
 function toggleRide(){
- if(!ride){if(!pos)return toast('Waiting for GPS');ride={t:Date.now(),d:0,pts:[pos]};lastPt=pos;lastT=Date.now();line.setLatLngs([pos]);wake();toast('Ride started. Keep this screen open')}
+ if(!ride){if(!pos)return toast('Waiting for GPS');follow=true;map.setView(pos,18);ride={t:Date.now(),top:0,d:0,pts:[pos]};lastPt=pos;lastT=Date.now();line.setLatLngs([pos]);wake();toast('Ride started. Keep this screen open')}
  else{if(ride.pts.length>1){saved.unshift({n:'Ride '+new Date(ride.t).toLocaleString(),d:ride.d,s:(Date.now()-ride.t)/1000,pts:ride.pts,ride:true});save('routes',saved);toast('Ride saved')}else toast('Ride too short to save');ride=null;wl?.release()}
  open('ride');
 }
@@ -190,21 +194,57 @@ scenic:['Scenic (hills, small roads)',{bicycle_type:'Cross',use_roads:.2,use_hil
 safe:['Avoid major highways',{bicycle_type:'Hybrid',use_roads:.1}]};
 async function search(){
  const q=$('q').value.trim();if(!q)return;
- try{const r=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&q='+encodeURIComponent(q))).json();
+ try{const r=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&q='+encodeURIComponent(q)+near())).json();
   $('res').innerHTML='';if(!r.length)$('res').textContent='No match. Add a town or postcode.';
   r.forEach(x=>{const b=document.createElement('button');b.textContent=x.display_name;b.style.cssText='width:100%;margin-top:6px;text-align:left';b.onclick=()=>{dest=[+x.lat,+x.lon];route()};$('res').append(b)});
  }catch{toast('Search failed. Check your connection')}
 }
+function near(){return pos?`&viewbox=${pos[1]-.4},${pos[0]+.4},${pos[1]+.4},${pos[0]-.4}`:''}
 function decode(s){let i=0,a=0,o=0,out=[];const n=()=>{let r=0,h=0,b;do{b=s.charCodeAt(i++)-63;r|=(b&31)<<h;h+=5}while(b>=32);return r&1?~(r>>1):r>>1};while(i<s.length){a+=n();o+=n();out.push([a/1e6,o/1e6])}return out}
+async function valhalla(m){
+ const q={locations:[pos,dest].map(p=>({lat:p[0],lon:p[1]})),costing:'bicycle',costing_options:{bicycle:MODES[m][1]}};
+ const j=await (await fetch('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(q)),{signal:AbortSignal.timeout(15000)})).json();
+ if(!j.trip)throw Error(j.error||'No route');
+ return {d:j.trip.summary.length*1000,s:j.trip.summary.time,pts:decode(j.trip.legs[0].shape),steps:j.trip.legs[0].maneuvers.map(x=>x.instruction)};
+}
+async function brouter(m){
+ const p={quiet:'safety',safe:'safety'}[m]||'trekking';
+ const j=await (await fetch(`https://brouter.de/brouter?lonlats=${pos[1]},${pos[0]}|${dest[1]},${dest[0]}&profile=${p}&alternativeidx=0&format=geojson`,{signal:AbortSignal.timeout(20000)})).json();
+ const f=j.features[0];
+ return {d:+f.properties['track-length'],s:+f.properties['total-time'],pts:f.geometry.coordinates.map(c=>[c[1],c[0]]),steps:['Backup router: follow the line on the map']};
+}
 async function route(){
- if(!pos)return toast('Waiting for GPS');const m=$('mode').value;
- try{const r=await fetch('https://valhalla1.openstreetmap.de/route',{method:'POST',body:JSON.stringify({locations:[pos,dest].map(p=>({lat:p[0],lon:p[1]})),costing:'bicycle',costing_options:{bicycle:MODES[m][1]}})});
-  const j=await r.json();if(!j.trip)throw 0;
-  const leg=j.trip.legs[0];found={n:MODES[m][0]+' to '+$('q').value,d:j.trip.summary.length*1000,s:j.trip.summary.time,pts:decode(leg.shape)};
-  plan.setLatLngs(found.pts);map.fitBounds(plan.getBounds(),{padding:[40,120]});
-  $('res').innerHTML=`<div class="item"><b>${dist(found.d)}, about ${Math.round(found.s/60)} min</b><div class="mute">Follow signs and local e-bike laws. Map data can be wrong or outdated.</div></div><button id="sv" class="go">Save route</button>`+leg.maneuvers.map(x=>`<div class="item">${esc(x.instruction)}</div>`).join('');
-  $('sv').onclick=()=>{saved.unshift(found);save('routes',saved);toast('Route saved')};
- }catch{toast('No legal bike route found, or the router is busy')}
+ if(!pos)return toast('Waiting for GPS. Allow location and try again');
+ if(tab!=='route')open('route');
+ const m=$('mode').value;$('res').textContent='Finding your route…';
+ let x,why;
+ try{x=await valhalla(m)}catch(e){why=e.message;try{x=await brouter(m)}catch{}}
+ if(!x){$('res').textContent='No route: '+why;return}
+ found={...x,n:MODES[m][0]+', '+new Date().toLocaleDateString()};
+ follow=false;plan.setLatLngs(x.pts);map.fitBounds(plan.getBounds(),{paddingTopLeft:[30,90],paddingBottomRight:[30,innerHeight*.5]});
+ $('res').innerHTML=`<div class="item"><b>${dist(x.d)}, about ${Math.round(x.s/60)} min</b><div class="mute">Check signs and local e-bike laws.</div></div><div class="row"><button id="sv">Save route</button><button id="go" class="go">Start Ride</button></div>`+x.steps.map(t=>`<div class="item">${esc(t)}</div>`).join('');
+ $('sv').onclick=()=>{saved.unshift(found);save('routes',saved);toast('Route saved')};
+ $('go').onclick=()=>{if(!ride)toggleRide();else open('ride')};
+}
+// ===== Extras =====
+async function weather(){
+ try{const u=S.mph?'&temperature_unit=fahrenheit&wind_speed_unit=mph':'';
+  const c=(await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${pos[0].toFixed(2)}&longitude=${pos[1].toFixed(2)}&current=temperature_2m,wind_speed_10m${u}`)).json()).current;
+  $('wx').textContent=`${Math.round(c.temperature_2m)}°, wind ${Math.round(c.wind_speed_10m)} ${S.mph?'mph':'km/h'}`;}catch{}
+}
+function showParked(){pm?.remove();if(parked)pm=dot(parked,'#a855f7',11).bindPopup('Your parked bike').addTo(map)}
+showParked();setInterval(()=>pos&&weather(),900000);
+function pinMenu(){
+ mark('');tab='';
+ show(`<h3>This spot</h3><div class="row"><button class="go" id="pr">Ride here</button></div><div class="row"><button id="pp">Report here</button></div><div class="row"><button id="pk">Park my bike here</button></div>`);
+ $('pr').onclick=()=>{dest=pin;pin=null;route()};
+ $('pp').onclick=()=>$('bRep').click();
+ $('pk').onclick=()=>{parked=pin;pin=null;save('parked',parked);showParked();close();toast('Bike spot saved')};
+}
+async function shareSpot(){
+ if(!pos)return toast('Waiting for GPS');
+ const url=`https://www.openstreetmap.org/?mlat=${pos[0]}&mlon=${pos[1]}#map=18/${pos[0]}/${pos[1]}`;
+ try{if(navigator.share)await navigator.share({title:'My location',url});else{await navigator.clipboard.writeText(url);toast('Link copied')}}catch{}
 }
 
 // ===== Screens =====
@@ -215,12 +255,12 @@ function show(h){sheet.innerHTML=h;sheet.classList.add('open')}
 function open(t){
  tab=t;mark(t);if(t==='map')return close();
  if(t==='route'){show(`<h3>Find a route</h3><div class="row"><select id="mode">${Object.entries(MODES).map(([k,v])=>`<option value="${k}">${v[0]}</option>`).join('')}</select></div><div class="row"><input id="q" placeholder="Destination"><button class="go" id="s" style="flex:0">Search</button></div><div id="res"></div>`);$('s').onclick=search;$('q').onkeydown=e=>e.key==='Enter'&&search();$('mode').onchange=()=>dest&&route()}
- if(t==='ride'){show(`<div id="speed">0</div><p class="mute" style="text-align:center">${S.mph?'mph':'km/h'}</p><div class="stats"><div><b id="sd"></b>Distance</div><div><b id="st"></b>Time</div><div><b id="sa"></b>Average</div></div><div class="row"><button class="go" id="rb">${ride?'End Ride':'Start Ride'}</button></div>`);$('rb').onclick=toggleRide;live()}
+ if(t==='ride'){show(`<div id="speed">0</div><p class="mute" style="text-align:center">${S.mph?'mph':'km/h'}</p><div class="stats"><div><b id="sd"></b>Distance</div><div><b id="st"></b>Time</div><div><b id="sa"></b>Average</div><div><b id="sm"></b>Top</div></div><div class="row"><button class="go" id="rb">${ride?'End Ride':'Start Ride'}</button></div>`);$('rb').onclick=toggleRide;live()}
  if(t==='me')profile();
  if(t==='set'){
-  const L2={mph:'Miles per hour',follow:'Follow me while riding',wake:'Keep screen awake on rides',share:'Share my live location publicly',dark:'Dark map'};
+  const L2={mph:'Miles per hour',follow:'Follow me while riding',wake:'Keep screen awake on rides',share:'Share my live location publicly'};
   show(`<h3>Settings</h3>${Object.entries(L2).map(([k,v])=>`<label class="row item"><span>${v}</span><input type="checkbox" data-k="${k}" ${S[k]?'checked':''} style="flex:0;width:22px;height:22px"></label>`).join('')}<p class="mute">Shared reports: ${uid?'connected':'not connected. Add SUPABASE_URL and SUPABASE_KEY at the top of the script.'}</p>`);
-  sheet.querySelectorAll('[data-k]').forEach(c=>c.onchange=()=>{const k=c.dataset.k;S[k]=c.checked;save('set',S);document.body.classList.toggle('dark',S.dark);lastShare=0;if(k==='share'&&!S.share&&uid)db.from('live').delete().eq('user_id',uid).then(()=>{})})
+  sheet.querySelectorAll('[data-k]').forEach(c=>c.onchange=()=>{const k=c.dataset.k;S[k]=c.checked;save('set',S);lastShare=0;if(k==='share'&&!S.share&&uid)db.from('live').delete().eq('user_id',uid).then(()=>{})})
  }
 }
 async function profile(){
@@ -234,17 +274,21 @@ async function profile(){
  if(tab==='me'&&data?.length){$('rc').textContent=data.length;$('hist').innerHTML=data.map(r=>`<div class="item">${TYPES[r.type]?.[0]}<br>${new Date(r.created_at).toLocaleString()}, ${+r.confirms} confirmations${Date.parse(r.expires_at)<Date.now()?', expired':''}</div>`).join('')}
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>open(b.dataset.t));
-$('bMe').onclick=()=>pos?map.setView(pos,16):toast('Waiting for GPS');
-$('bRep').onclick=()=>{mark('');tab='';show(`<h3>Report ${pin?'at the pin':'at my location'}</h3>`+Object.entries(TYPES).map(([k,v])=>`<div class="row"><button data-r="${k}"><i class="dot" style="background:${v[1]}"></i>${v[0]}</button></div>`).join('')+'<p class="mute">Long-press the map to report somewhere else.</p>');sheet.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>addReport(b.dataset.r))};
+$('bMe').onclick=()=>pos?(follow=true,map.setView(pos,18)):toast('Waiting for GPS');
+$('bRep').onclick=()=>{mark('');tab='';show(`<h3>Report ${pin?'at the pin':'at my location'}</h3>`+Object.entries(TYPES).map(([k,v])=>`<div class="row"><button data-r="${k}"><i class="dot" style="background:${v[1]}"></i>${v[0]}</button></div>`).join('')+'<p class="mute">Long-press the map to pick another spot.</p>');sheet.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>addReport(b.dataset.r))};
 $('bLay').onclick=()=>{
  mark('');tab='';
  const all=[...Object.entries(CAT),...Object.entries(TYPES).map(([k,v])=>[k==='police'?'police_r':k,v])];
- show('<h3>Map layers</h3>'+all.map(([k,v])=>`<label class="row item"><span><i class="dot" style="background:${v[1]}"></i>${v[0]}</span><input type="checkbox" data-l="${k}" ${on[k]?'checked':''} style="flex:0;width:22px;height:22px"></label>`).join('')+'<div class="row"><button class="go" id="area">Load places in this view</button></div>');
+ show('<h3>Map layers</h3>'+all.map(([k,v])=>`<label class="row item"><span><i class="dot" style="background:${v[1]}"></i>${v[0]}</span><input type="checkbox" data-l="${k}" ${on[k]?'checked':''} style="flex:0;width:22px;height:22px"></label>`).join('')+'<div class="row"><button class="go" id="area">Load places around here</button></div><h4>Map style</h4><div class="row">'+Object.entries(BASE).map(([k,v])=>`<button data-s="${k}">${v[0]}</button>`).join('')+'</div><h4>Tools</h4><div class="row"><button id="shr">Share my spot</button><button id="fb">Find my bike</button></div>');
+ sheet.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>setStyle(b.dataset.s));
+ $('shr').onclick=shareSpot;
+ $('fb').onclick=()=>{if(!parked)return toast('Long-press the map to mark your bike');close();follow=false;map.setView(parked,18)};
  sheet.querySelectorAll('[data-l]').forEach(c=>c.onchange=()=>{on[c.dataset.l]=c.checked;save('layers',on);drawReports()});
  $('area').onclick=()=>{close();loadOSM()};
 };
 map.on('click',close);
-map.on('contextmenu',e=>{pin=[e.latlng.lat,e.latlng.lng];$('bRep').click()});
+map.on('contextmenu',e=>{pin=[e.latlng.lat,e.latlng.lng];pinMenu()});
+map.on('dragstart',()=>follow=false);
 document.addEventListener('visibilitychange',wake);
 setInterval(()=>{fetchReports();fetchLive()},60000);
 startGPS();initDB();
